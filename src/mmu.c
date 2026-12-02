@@ -51,6 +51,8 @@
 #define SCTLR_EL1_M		(1ULL << 0)
 
 /* actual page-tables in storage */
+// TODO: replace it with multi-entry capable page entries table like generic mmu_{l1/l2/l3}_table and do hierarchically
+// mapping and unmapping rather than case specific table storages like l1_secure_table, l3_mailbox_table, etc, towards a more reusable and smarter MMU mapping system
 static uint64_t l1_table[MMU_TABLE_ENTRIES] __attribute__((aligned(MMU_PAGE_SIZE)));
 
 static uint64_t l2_secure_table[MMU_TABLE_ENTRIES] __attribute__((aligned(MMU_PAGE_SIZE)));
@@ -257,6 +259,65 @@ int sp_mmu_map_ns_pages(uint64_t ipa, uint32_t page_count)
 		::: "memory");
 
 	ns_mapping_installed = 1;
+
+	return 0;
+}
+
+/* unmap removes the stage-1 entries for ns page */
+int sp_mmu_unmap_ns_pages(uint64_t va, uint32_t page_count)
+{
+	uint64_t l1_index, l2_index, l3_index;
+	uint64_t last_l3_index;
+	uint64_t end;
+
+	if ((va & (MMU_PAGE_SIZE - 1ULL)) != 0 || page_count == 0)
+		return -1;
+
+	end = va + (uint64_t)page_count * MMU_PAGE_SIZE;
+
+	if (end > MMU_VA_LIMIT || va >= MMU_VA_LIMIT)
+		return -2;
+
+	l1_index = (va >> 30) & 0x1FFU;
+	l2_index = (va >> 21) & 0x1FFU;
+	l3_index = (va >> 12) & 0x1FFU;
+
+	last_l3_index = l3_index + page_count - 1ULL;
+
+	// error because l1[0] is being used for secure SP image and mailbox mappings
+	if (l1_index == 0)
+		return -3;
+
+	if (last_l3_index >= MMU_TABLE_ENTRIES)
+		return -5;
+
+	if (l1_table[l1_index] != table_descriptor(l2_ns_table) ||
+		l2_ns_table[l2_index] != table_descriptor(l3_ns_table)) {
+		ffa_console_puts("[SP] [MMU]: requested VA does not have valid L1 or L2 mappings for it to be unmapped\r\n");
+		return -6;
+	}
+
+	for (uint32_t i = 0; i < page_count; ++i) {
+		if (l3_ns_table[l3_index + i] == 0) {
+			ffa_console_puts("[SP] [MMU]: requested page is already unmapped from SP's MMU Stage-1\r\n");
+			return -7;
+		}
+	}
+	ffa_console_puts("[SP] [MMU] Unmapping the Non-Secure IPA range: ");
+	print_hex64(va);
+
+	// zero/invalidate the l3 entries
+	for (uint32_t i = 0; i < page_count; ++i) {
+		l3_ns_table[l3_index + i] = 0;
+	}
+
+	// invalidate old stage-1 translations
+	asm volatile(
+		"dsb ishst\n"
+		"tlbi vmalle1is\n"
+		"dsb ish\n"
+		"isb\n"
+		::: "memory");
 
 	return 0;
 }

@@ -338,6 +338,17 @@ struct ffa_retrieve_result {
 	uint32_t constituent_count;
 };
 
+struct ffa_mem_relinquish_desc {
+	uint64_t handle;
+	uint32_t flags;
+	uint32_t endpoint_count;
+
+	uint16_t endpoint_array[];
+};
+
+_Static_assert(offsetof(struct ffa_mem_relinquish_desc, endpoint_array) == 16,
+		"Invalid FFA_MEM_RELINQUISH descriptor layout");
+
 int ffa_memory_capabilities_get(struct ffa_memory_capabilities *caps);
 
 int ffa_mem_retrieve_req(uint64_t desc_size, uint16_t my_id, struct ffa_retrieve_result *result);
@@ -346,6 +357,8 @@ int process_retrieve_resp_descriptor(void *rx_buffer, uint32_t fragment_length,
 		uint16_t my_id, struct ffa_retrieve_result *result);
 
 int start_retrieval(uint16_t sender_id, uint16_t my_id, struct ffa_regs *msg);
+
+int ffa_mem_relinquish(uint64_t handle, uint16_t borrower_id);
 
 /* Helper Functions - not ffa'asbi - TODO: relocate to different header */
 void print_hex32(uint32_t value);

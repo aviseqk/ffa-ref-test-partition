@@ -696,3 +696,38 @@ int ffa_mem_retrieve_req(uint64_t desc_size, uint16_t my_id, struct ffa_retrieve
 
 	return ret;
 }
+
+int ffa_mem_relinquish(uint64_t handle, uint16_t borrower_id)
+{
+	struct ffa_regs regs = {0};
+
+	struct ffa_mem_relinquish_desc *desc =
+		(struct ffa_mem_relinquish_desc *)(uintptr_t)SP_TX_BUFFER_ADDR;
+
+	const size_t desc_size = offsetof(struct ffa_mem_relinquish_desc, endpoint_array) + sizeof(desc->endpoint_array[0]);
+
+	if (desc_size > SP_TX_BUFFER_ADDR)
+		return FFA_LOCAL_ERR_BAD_RETURN;
+
+	memset(desc, 0, desc_size);
+
+	desc->handle = handle;
+	desc->flags = 0;	// flags 0 as this current test is for shared memory
+	desc->endpoint_count = 1;
+	desc->endpoint_array[0] = borrower_id;
+
+	asm volatile("dmb ish" ::: "memory");
+
+	regs.x[0] = FFA_FID_MEM_RELINQUISH;
+
+	ffa_smc_call(&regs);
+
+	int ret = ffa_check_success(&regs);
+	if (ret) {
+		ffa_console_puts("[SP] FFA_MEM_RELINQUISH failed : ");
+		print_hex32((uint32_t)ret);
+		return ret;
+	}
+	ffa_console_puts("[SP] FFA_MEM_RELINQUISH successfully done\r\n");
+	return 0;
+}
