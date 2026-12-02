@@ -37,6 +37,7 @@ OBJS := \
     $(BUILD)/ffa_smc.o \
     $(BUILD)/ffa.o \
     $(BUILD)/runtime.o \
+    $(BUILD)/mmu.o \
     $(BUILD)/main.o
 
 .PHONY: all clean inspect rebuild
@@ -59,6 +60,9 @@ $(BUILD)/ffa.o: src/ffa.c include/ffa/ffa_abi.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/runtime.o: src/runtime.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/mmu.o: src/mmu.c include/sp_mmu.h include/ffa/ffa_abi.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/main.o: src/main.c include/ffa/ffa_abi.h | $(BUILD)
