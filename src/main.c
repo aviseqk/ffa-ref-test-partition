@@ -48,8 +48,9 @@ const uint8_t SP_UUID_BYTES[16] = {
 #define SP_STATUS_BAD_RESERVED  6
 #define SP_STATUS_WRONG_UUID	7
 
-#define SP_STATUS_SHARING_ACK	8
-#define SP_STATUS_MEM_OP_FAILED	9
+#define SP_STATUS_SHARING_ACK		8
+#define SP_STATUS_RELINQUISH_ACK	9
+#define SP_STATUS_MEM_OP_FAILED		10
 
 void print_hex32(uint32_t value);
 void print_hex16(uint16_t value);
@@ -314,6 +315,8 @@ static void prepare_direct2_response(struct ffa_regs *regs,
 	uint64_t uuid_lo, uuid_hi;
 	uint32_t magic, opcode, seq_no;
 	uint32_t status = SP_STATUS_OK;
+
+	uint64_t handle = 0;
 	int op_ret;
 
 	packed_ids = (uint32_t)regs->x[1];
@@ -345,6 +348,8 @@ static void prepare_direct2_response(struct ffa_regs *regs,
 		status = SP_STATUS_BAD_OPCODE;
 
 	if (opcode == FFA_SP_CMD_MAP_SHARED_MEM || opcode == FFA_SP_CMD_UNMAP_SHARED_MEM) {
+		handle = regs->x[6];
+
 		ffa_console_puts("[SP} [DEBUG]: REQUEST TO RETRIEVE OR UNMAP THE MAPPED PAGE FROM LINUX\r\n");
 		op_ret = start_retrieval(sender_id, my_id, regs);
 
@@ -354,7 +359,7 @@ static void prepare_direct2_response(struct ffa_regs *regs,
 			status = SP_STATUS_MEM_OP_FAILED;
 		} else {
 			ffa_console_puts("[SP] Memory operation completed\r\n");
-			status = SP_STATUS_SHARING_ACK;
+			status = (opcode == FFA_SP_CMD_MAP_SHARED_MEM) ? SP_STATUS_SHARING_ACK : SP_STATUS_RELINQUISH_ACK;
 		}
 	}
 
@@ -366,7 +371,7 @@ static void prepare_direct2_response(struct ffa_regs *regs,
 	regs->x[3] = 0;
 	regs->x[4] = RESPONSE_MAGIC_v2;
 	regs->x[5] = status;
-	regs->x[6] = (opcode == OPCODE_XOR) ? seq_no : 0;
+	regs->x[6] = (opcode == OPCODE_XOR) ? seq_no : handle;
 
 	if (opcode == OPCODE_XOR && status == SP_STATUS_OK) {
 

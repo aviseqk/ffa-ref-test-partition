@@ -1,5 +1,6 @@
 #include "ffa/ffa_abi.h"
 #include "sp_mmu.h"
+#include <stdint.h>
 
 #define FFA_MEM_NORMAL				(1 << 5)
 #define FFA_MEM_DEVICE				(1 << 4)
@@ -311,9 +312,25 @@ int process_retrieve_resp_descriptor(void *rx_buffer, uint32_t fragment_length,
 
 
 static int verify_shared_mem_payload(uint64_t address);
+static int stop_sharing_memory(uint16_t sender_id, uint16_t my_id,
+		uint64_t handle, uint64_t tag);
 
 #define FFA_SP_CMD_MAP_SHARED_MEM		0x11
 #define FFA_SP_CMD_UNMAP_SHARED_MEM		0x12
+
+// single shared memory state for retaining currently shared memory details
+struct active_shared_memory {
+	bool valid;
+	bool stage1_mapped;
+	uint16_t sender_id;
+
+	uint64_t handle;
+	uint64_t tag;
+	uint64_t address;
+	uint32_t page_count;
+};
+
+static struct active_shared_memory active_shared_mem;
 
 int start_retrieval(uint16_t sender_id, uint16_t my_id, struct ffa_regs *msg)
 
@@ -330,6 +347,11 @@ int start_retrieval(uint16_t sender_id, uint16_t my_id, struct ffa_regs *msg)
 
 	if (op == FFA_SP_CMD_MAP_SHARED_MEM) {
 		ffa_console_puts("[SP] Linux requested SP to map memory it has shared\r\n");
+
+		if (active_shared_mem.valid) {
+			ffa_console_puts("[SP] A shared-memory transaction is alrady active\r\n");
+			return FFA_RET_BUSY;
+		}
 		desc_size = prepare_tran_desc_for_retrieve(sender_id, my_id,
 			FFA_MEM_FLAG_RETRIEVE_TYPE_SHARE, 
 			handle, tag);
@@ -342,11 +364,24 @@ int start_retrieval(uint16_t sender_id, uint16_t my_id, struct ffa_regs *msg)
 			return ret;
 		} else {
 			ffa_console_puts("[SP] ffa_mem_retrieve_req called properly\r\n");
+
+			active_shared_mem = (struct active_shared_memory) {
+				.valid = true,
+				.stage1_mapped = false,
+				.sender_id = sender_id,
+				.handle = handle,
+				.tag = tag,
+				.address = result.first_address,
+				.page_count = result.first_pg_count,
+			};
 		}
 
 	} else if (op == FFA_SP_CMD_UNMAP_SHARED_MEM) {
-		ffa_console_puts("[SP] [NOT-IMPLEMENTED] Linux requested to unmap shared memory\r\n");
-		return -1;
+		ffa_console_puts("[SP] Linux requested to unmap shared memory\r\n");
+
+		ret = stop_sharing_memory(sender_id, my_id, handle, tag);
+
+		return ret;
 	}
 
 	ffa_console_puts("[SP] Memory successfully retrieved\r\n");
@@ -370,6 +405,7 @@ int start_retrieval(uint16_t sender_id, uint16_t my_id, struct ffa_regs *msg)
 		return ret;
 	}
 	ffa_console_puts("[SP] Stage-1 NS mapping installed\r\n");
+	active_shared_mem.stage1_mapped = true;
 
 	ret = verify_shared_mem_payload(result.first_address);
 	if (ret)
@@ -414,5 +450,50 @@ static int verify_shared_mem_payload(uint64_t address)
 	}
 
 	ffa_console_puts("[SP] Shared memory payload verification PASSED\r\n");
+	return 0;
+}
+
+static int stop_sharing_memory(uint16_t sender_id, uint16_t my_id,
+		uint64_t handle, uint64_t tag)
+{
+	int ret;
+
+	if (!active_shared_mem.valid) {
+		ffa_console_puts("[SP] No active shared-memory transaction\r\n");
+		return FFA_LOCAL_ERR_BAD_RETURN;
+	}
+	if (active_shared_mem.sender_id != sender_id ||
+		active_shared_mem.handle != handle ||
+		active_shared_mem.tag != tag) {
+		ffa_console_puts("[SP] Unmap request not same to the currently active sharing\r\n");
+		return FFA_LOCAL_ERR_BAD_RETURN;
+	}
+
+	// unmap the stage-1 mappings first
+	if (active_shared_mem.stage1_mapped) {
+		ffa_console_puts("[SP] removing stage-1 mapping\r\n");
+
+		ret = sp_mmu_unmap_ns_pages(active_shared_mem.address, active_shared_mem.page_count);
+		if (ret) {
+			ffa_console_puts("[SP] Stage-1 unmapping failed\r\n");
+			print_hex32((uint32_t)ret);
+			return ret;
+		}
+		active_shared_mem.stage1_mapped = false;
+	}
+
+	ffa_console_puts("[SP] Relinquishing shared memory to SPMC\r\n");
+
+	ret = ffa_mem_relinquish(handle, my_id);
+
+	if (ret) {
+		ffa_console_puts("[SP] Could not relinquish shared memory\r\n");
+		print_hex32((uint32_t)ret);
+		return ret;
+	}
+
+	active_shared_mem = (struct active_shared_memory){0};
+
+	ffa_console_puts("[SP] Shared-memory unmapped and relinquished\r\n");
 	return 0;
 }
