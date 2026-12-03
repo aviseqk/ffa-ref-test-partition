@@ -36,10 +36,19 @@ _start:
 	msr VBAR_EL1, x0
 	isb
 
+	/* build stage-1 tables and enable the MMU */
+	bl sp_mmu_init
+	cbnz x0, 4f
+
 	bl sp_main
 
 3:
 	wfe
 	b 3b
+
+4:
+	/* MMU init failed */
+	wfe
+	b 4b
 
 .size _start, . - _start

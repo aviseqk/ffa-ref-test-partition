@@ -4,6 +4,7 @@ static uint32_t negotiated_version;
 
 
 void print_hex64(uint64_t value);
+void print_hex32(uint32_t value);
 
 /* NOTE: this is a SMC call, but written in C with inline assembly approach,
  * there is also a pure assembly wrapper written for the same purpose, in `src/ffa_smc.S` 
@@ -52,7 +53,7 @@ bool ffa_console_log_available(void)
 
 /* check whether FF-A interface returned FFA_SUCCESS or FFA_ERROR 
  * */
-static int ffa_check_success(struct ffa_regs *regs)
+int ffa_check_success(struct ffa_regs *regs)
 {
 	uint32_t function_id = (uint32_t)regs->x[0];
 
@@ -582,4 +583,151 @@ int ffa_msg_send2(
 	ffa_smc_call(&regs);
 
 	return ffa_check_success(&regs);
+}
+
+int ffa_memory_capabilities_get(struct ffa_memory_capabilities *caps)
+{
+	uint32_t props1, props2;
+	if (!caps)
+		return FFA_LOCAL_ERR_BAD_RETURN;
+
+	*caps = (struct ffa_memory_capabilities){0};
+
+	caps->donate = (ffa_features(FFA_FID_MEM_DONATE_32, 0, &props1, NULL) == 0);
+	caps->dyn_buf_support_donate = ((props1 & 0x1) == 1);
+
+	ffa_console_puts("FFA_FID_MEM_DONATE_32 feature query: props1 return: ");
+	print_hex32(props1);
+	ffa_console_puts(caps->donate ? "donate: true" : "donate: false");
+	ffa_console_puts(caps->dyn_buf_support_donate ? "dyn_buf: true" : "dyn_buf: false");
+
+	caps->lend = (ffa_features(FFA_FID_MEM_LEND_32, 0, &props1, NULL) == 0);
+	caps->dyn_buf_support_lend = ((props1 & 0x1) == 1);
+
+	caps->share = (ffa_features(FFA_FID_MEM_SHARE_32, 0, &props1, NULL) == 0);
+	caps->dyn_buf_support_share = ((props1 & 0x1) == 1);
+
+	caps->retrieve_req = (ffa_features(FFA_FID_MEM_RETRIEVE_REQ_64, 0x2, &props1, &props2) == 0);
+	caps->dyn_buf_support_retrieve_req = ((props1 & 0x1) == 1);
+	caps->get_sec_state_in_retrieve_req = !((props1 & 0x2) == 0);
+	caps->hypervisor_retrieval_req = !((props1 & 0x3) == 0);
+	caps->outstanding_retrievals = (uint8_t)(1U << (props2 + 1)) - 1;
+
+	ffa_console_puts(caps->retrieve_req ? "retrieve_req: true" : "retrieve_req: false\r\n");
+	ffa_console_puts(caps->dyn_buf_support_retrieve_req ? "dyn_buf: true" : "dyn_buf: false\r\n");
+	ffa_console_puts(caps->get_sec_state_in_retrieve_req ? "sec_state: true" : "sec_state: false\r\n");
+	ffa_console_puts(caps->hypervisor_retrieval_req ? "hyp_retrieval: true" : "hyp_retrieval: false\r\n");
+	ffa_console_puts("No of outstanding Retrievals supported: ");
+	print_hex32(caps->outstanding_retrievals);
+
+	ffa_console_puts("\r\nFFA_FID_MEM_RETRIEVE_REQ_64");
+
+	int ret = ffa_features(FFA_FID_MEM_RETRIEVE_REQ_64, 0x2, &props1, &props2);
+	if (ret == 0) {
+		ffa_console_puts(": supported\n");
+		ffa_console_puts("FFA_MEM_RETRIEVE_REQ properties (1): ");
+		print_hex32(props1);
+		ffa_console_puts("(2):");
+		print_hex32(props2);
+		ffa_console_puts("outstanding retrieval count: ");
+		uint32_t count = (1U << (props2 + 1)) - 1;
+		print_hex32(count);
+	} else
+		ffa_console_puts(": NOT supported \n");
+
+	caps->retrieve_resp = ffa_function_supported(FFA_FID_MEM_RETRIEVE_RESP);
+	caps->relinquish = ffa_function_supported(FFA_FID_MEM_RELINQUISH);
+	caps->reclaim = ffa_function_supported(FFA_FID_MEM_RECLAIM);
+	caps->perm_set = ffa_function_supported(FFA_FID_MEM_PERM_SET_64);
+	caps->perm_get = ffa_function_supported(FFA_FID_MEM_PERM_GET_64);
+
+	return 0;
+}
+
+int ffa_mem_retrieve_req(uint64_t desc_size, uint16_t my_id, struct ffa_retrieve_result *result)
+{
+	struct ffa_regs regs = {0};
+	uint32_t fid;
+	int ret = 0;
+
+	if (desc_size > SP_RX_TX_BUFFER_SIZE)
+		return -1;
+
+	/* making sure the TX buffer writes are visible before transferring control to the SPMC. */
+	asm volatile("dmb ish" ::: "memory");
+
+	regs.x[0] = FFA_FID_MEM_RETRIEVE_REQ_32;
+	regs.x[1] = desc_size;
+	regs.x[2] = desc_size;
+
+	ffa_smc_call(&regs);
+
+	fid = (uint32_t)regs.x[0];
+	if (fid == FFA_FID_ERROR) {
+		ffa_console_puts("[SP] FFA_MEM_RETRIEVE_REQ errored: Error Code - \r\n");
+		print_hex32((uint32_t)regs.x[2]);
+
+		return (uint32_t)regs.x[2];
+	}
+
+	if (fid == FFA_FID_MEM_RETRIEVE_RESP) {
+		ffa_console_puts("[SP] FFA_MEM_RETRIEVE_RESP received successfully\r\n");
+		ffa_console_puts("	[Transaction Descriptor length] : ");
+		print_hex32((uint32_t)regs.x[1]);
+		ffa_console_puts("	[Returned Fragment length] : ");
+		print_hex32((uint32_t)regs.x[2]);
+
+		if (regs.x[1] != regs.x[2] || regs.x[2] > SP_RX_TX_BUFFER_SIZE) {
+			return FFA_LOCAL_ERR_BAD_RETURN;
+		} else {
+			void *rx_buffer = (void *)(uintptr_t)SP_RX_BUFFER_ADDR;
+
+			asm volatile("dmb ish" ::: "memory");
+
+			ret = process_retrieve_resp_descriptor(rx_buffer, (uint32_t)regs.x[2], my_id, result);
+		}
+	}
+
+	/* as SP received RETRIVE_REQ, meaning the Rx Buffer is currently owned by SP,
+	 * we release it after parsing, even if it failed, back to SPMC */
+	int release_ret = ffa_rx_release();
+	if (release_ret)
+		return release_ret;
+
+	return ret;
+}
+
+int ffa_mem_relinquish(uint64_t handle, uint16_t borrower_id)
+{
+	struct ffa_regs regs = {0};
+
+	struct ffa_mem_relinquish_desc *desc =
+		(struct ffa_mem_relinquish_desc *)(uintptr_t)SP_TX_BUFFER_ADDR;
+
+	const size_t desc_size = offsetof(struct ffa_mem_relinquish_desc, endpoint_array) + sizeof(desc->endpoint_array[0]);
+
+	if (desc_size > SP_TX_BUFFER_ADDR)
+		return FFA_LOCAL_ERR_BAD_RETURN;
+
+	memset(desc, 0, desc_size);
+
+	desc->handle = handle;
+	desc->flags = 0;	// flags 0 as this current test is for shared memory
+	desc->endpoint_count = 1;
+	desc->endpoint_array[0] = borrower_id;
+
+	asm volatile("dmb ish" ::: "memory");
+
+	regs.x[0] = FFA_FID_MEM_RELINQUISH;
+
+	ffa_smc_call(&regs);
+
+	int ret = ffa_check_success(&regs);
+	if (ret) {
+		ffa_console_puts("[SP] FFA_MEM_RELINQUISH failed : ");
+		print_hex32((uint32_t)ret);
+		return ret;
+	}
+	ffa_console_puts("[SP] FFA_MEM_RELINQUISH successfully done\r\n");
+	return 0;
 }

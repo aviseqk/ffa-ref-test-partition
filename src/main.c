@@ -48,6 +48,10 @@ const uint8_t SP_UUID_BYTES[16] = {
 #define SP_STATUS_BAD_RESERVED  6
 #define SP_STATUS_WRONG_UUID	7
 
+#define SP_STATUS_SHARING_ACK		8
+#define SP_STATUS_RELINQUISH_ACK	9
+#define SP_STATUS_MEM_OP_FAILED		10
+
 void print_hex32(uint32_t value);
 void print_hex16(uint16_t value);
 void print_hex64(uint64_t value);
@@ -99,28 +103,16 @@ static void report_all_ffa_functions_check(const struct ffa_function *functions,
 				functions[i].fid);
 	}
 
-	// NOTE: this feature checked differently as it needs input props in FFA_FEATURES call
-	ffa_console_puts("FFA_FID_MEM_RETRIEVE_REQ_64");
-	
-	int ret = ffa_features(FFA_FID_MEM_RETRIEVE_REQ_64, 0x2, NULL, NULL);
-	if (ret == 0)
-		ffa_console_puts(": supported\n");
-	else
-		ffa_console_puts(": NOT supported\n");
-
-
 	ffa_console_puts("FFA_RXTX_MAP_64");
 	uint32_t buffer_props;
 
-	ret = ffa_features(FFA_FID_RXTX_MAP_64, 0 ,&buffer_props, NULL);
+	int ret = ffa_features(FFA_FID_RXTX_MAP_64, 0 ,&buffer_props, NULL);
 	if (ret == 0) {
 		ffa_console_puts(": supported\n");
 	}
 	else
 		ffa_console_puts(": NOT supported\n");
 }
-
-
 
 static void report_notifications_features(
 		const struct ffa_notifications_capabilities *caps)
@@ -168,6 +160,44 @@ static void report_notifications_features(
 		ffa_console_puts("[SP] SP application notification count: ");
 		print_hex32(caps->sp_notification_count);
 	}
+}
+
+static void report_memory_mgmt_features(
+		struct ffa_memory_capabilities *caps)
+{
+	ffa_console_puts("[SP] Memory Management Feature Capability Report\r\n");
+	ffa_console_puts("   FFA_MEM_DONATE: ");
+	print_hex32((uint32_t)caps->donate);
+	ffa_console_puts("	dynamic buffer support: ");
+	print_hex32((uint32_t)caps->dyn_buf_support_donate);
+	ffa_console_puts("   FFA_MEM_LEND: ");
+	print_hex32((uint32_t)caps->lend);
+	ffa_console_puts("	dynamic buffer support: ");
+	print_hex32((uint32_t)caps->dyn_buf_support_lend);
+	ffa_console_puts("   FFA_MEM_SHARE: ");
+	print_hex32((uint32_t)caps->share);
+	ffa_console_puts("	dynamic buffer support: ");
+	print_hex32((uint32_t)caps->dyn_buf_support_share);
+	ffa_console_puts("   FFA_MEM_RETRIEVE_REQ: ");
+	print_hex32((uint32_t)caps->retrieve_req);
+	ffa_console_puts("	hypervisor retrieval: ");
+	print_hex32((uint32_t)caps->hypervisor_retrieval_req);
+	ffa_console_puts("	Security State specified in call: ");
+	print_hex32((uint32_t)caps->get_sec_state_in_retrieve_req);
+	ffa_console_puts("	dynamic buffer support: ");
+	print_hex32((uint32_t)caps->dyn_buf_support_retrieve_req);
+	ffa_console_puts("	number of supported outstanding retrievals: ");
+	print_hex32((uint8_t)caps->outstanding_retrievals);
+	ffa_console_puts("   FFA_MEM_RETRIEVE_RESP: ");
+	print_hex32((uint32_t)caps->retrieve_resp);
+	ffa_console_puts("   FFA_MEM_RELINQUISH: ");
+	print_hex32((uint32_t)caps->relinquish);
+	ffa_console_puts("   FFA_MEM_RECLAIM: ");
+	print_hex32((uint32_t)caps->reclaim);
+	ffa_console_puts("   FFA_MEM_PERM_GET: ");
+	print_hex32((uint32_t)caps->perm_get);
+	ffa_console_puts("   FFA_MEM_PERM_SET: ");
+	print_hex32((uint32_t)caps->perm_set);
 }
 
 static void prepare_msg_wait(struct ffa_regs *regs)
@@ -272,6 +302,9 @@ static void prepare_direct_response(struct ffa_regs *regs,
  * x1 = IDs combination of sender and receiver [responder_id << 16 | sender_id]
  * x2,x3 = reserved
  * x4 - x17 = response payload */
+#define FFA_SP_CMD_MAP_SHARED_MEM		0x11
+#define FFA_SP_CMD_UNMAP_SHARED_MEM		0x12
+
 static void prepare_direct2_response(struct ffa_regs *regs,
 		uint16_t my_id)
 {
@@ -282,6 +315,9 @@ static void prepare_direct2_response(struct ffa_regs *regs,
 	uint64_t uuid_lo, uuid_hi;
 	uint32_t magic, opcode, seq_no;
 	uint32_t status = SP_STATUS_OK;
+
+	uint64_t handle = 0;
+	int op_ret;
 
 	packed_ids = (uint32_t)regs->x[1];
 	sender_id = (uint16_t)(packed_ids >> 16);
@@ -306,8 +342,26 @@ static void prepare_direct2_response(struct ffa_regs *regs,
 		status = SP_STATUS_BAD_RECEIVER;
 	else if (magic != REQUEST_MAGIC_v2)
 		status = SP_STATUS_BAD_MAGIC;
-	else if (opcode != OPCODE_XOR)
+	else if (opcode != OPCODE_XOR && 
+			opcode != FFA_SP_CMD_MAP_SHARED_MEM &&
+			opcode != FFA_SP_CMD_UNMAP_SHARED_MEM)
 		status = SP_STATUS_BAD_OPCODE;
+
+	if (opcode == FFA_SP_CMD_MAP_SHARED_MEM || opcode == FFA_SP_CMD_UNMAP_SHARED_MEM) {
+		handle = regs->x[6];
+
+		ffa_console_puts("[SP} [DEBUG]: REQUEST TO RETRIEVE OR UNMAP THE MAPPED PAGE FROM LINUX\r\n");
+		op_ret = start_retrieval(sender_id, my_id, regs);
+
+		if (op_ret) {
+			ffa_console_puts("[SP] Memory operation failed\r\n");
+			print_hex32((uint32_t)op_ret);
+			status = SP_STATUS_MEM_OP_FAILED;
+		} else {
+			ffa_console_puts("[SP] Memory operation completed\r\n");
+			status = (opcode == FFA_SP_CMD_MAP_SHARED_MEM) ? SP_STATUS_SHARING_ACK : SP_STATUS_RELINQUISH_ACK;
+		}
+	}
 
 	regs->x[0] = FFA_FID_MSG_SEND_DIRECT_RESP2_64;
 
@@ -317,26 +371,30 @@ static void prepare_direct2_response(struct ffa_regs *regs,
 	regs->x[3] = 0;
 	regs->x[4] = RESPONSE_MAGIC_v2;
 	regs->x[5] = status;
-	regs->x[6] = seq_no;
+	regs->x[6] = (opcode == OPCODE_XOR) ? seq_no : handle;
 
-	for (int i = 0; i < 11; i++) {
-		uint64_t input, output;
-		input = (uint64_t)regs->x[i+7];
-		output = input ^ XOR_MASK_v2;
+	if (opcode == OPCODE_XOR && status == SP_STATUS_OK) {
 
-		regs->x[i + 7] = output;
+		for (int i = 0; i < 11; i++) {
+			uint64_t input, output;
+			input = (uint64_t)regs->x[i+7];
+			output = input ^ XOR_MASK_v2;
+
+			regs->x[i + 7] = output;
+		}
+	} else {
+		for (unsigned int i = 7; i < 18; i++) {
+			regs->x[i] = 0;
+		}
 	}
 
 	(void)uuid_lo;
 	(void)uuid_hi;
+
+	return;
+
 }
 
-/* application payload protocol for Indirect Messaging */
-#define SP_RX_BUFFER_ADDR	0x07700000ULL
-#define SP_TX_BUFFER_ADDR	0x07701000ULL
-
-// TODO: this we get from the features query so use that value instead of static variable
-#define SP_RX_TX_BUFFER_SIZE	4096U
 
 #define INDIRECT_REQUEST_MAGIC \
 				0x494e4431U	/* IND1 */
@@ -840,6 +898,7 @@ void sp_main(void)
 	uint16_t my_id = 0;
 	struct ffa_regs regs = {0};
 	struct ffa_notifications_capabilities notification_caps = {0};
+	struct ffa_memory_capabilities memory_caps = {0};
 
 	ffa_console_puts("[SP] : [DEBUG]: sp_main() called\r\n");
 
@@ -927,6 +986,14 @@ void sp_main(void)
 		ffa_console_puts("[SP]: Manifest Rx/Tx Buffers violate FF-A limits\r\n");
 		wait_forever();
 	}
+
+	/* BUG: Working currently here */
+	ret = ffa_memory_capabilities_get(&memory_caps);
+	if (ret) {
+		ffa_console_puts("[SP] Memory Mgmt related Feature Queries failed\r\n");
+		wait_forever();
+	}
+	report_memory_mgmt_features(&memory_caps);
 
 	ffa_console_puts(
 			"[SP] Initialization complete \r\n"

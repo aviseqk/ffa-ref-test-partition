@@ -7,6 +7,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* application payload protocol for Indirect Messaging */
+#define SP_RX_BUFFER_ADDR	0x07700000ULL
+#define SP_TX_BUFFER_ADDR	0x07701000ULL
+
+// TODO: this we get from the features query so use that value instead of static variable
+#define SP_RX_TX_BUFFER_SIZE	4096U
+
 /* Generic FF-A function IDs */
 #define FFA_FID_ERROR			UINT32_C(0x84000060)
 #define FFA_FID_SUCCESS			UINT32_C(0x84000061)
@@ -247,6 +254,8 @@ void ffa_smc(struct ffa_regs* regs);
 /* FF-A SMC Call - ASM implementation */
 void ffa_smc_call(struct ffa_regs* regs);
 
+int ffa_check_success(struct ffa_regs *regs);
+
 int ffa_get_id(uint16_t *id);
 
 /* FF-A Console Logging Helpers */
@@ -302,5 +311,60 @@ int ffa_notification_set(uint16_t sender_id, uint16_t receiver_id,
 
 int ffa_notification_get(uint16_t receiver_id, uint16_t receiver_vcpu_id,
 		uint32_t flags, struct ffa_notification_state *state);
+
+struct ffa_memory_capabilities {
+	bool donate;
+	bool dyn_buf_support_donate;
+	bool lend;
+	bool dyn_buf_support_lend;
+	bool share;
+	bool dyn_buf_support_share;
+	bool retrieve_req;
+	bool dyn_buf_support_retrieve_req;
+	bool get_sec_state_in_retrieve_req;
+	bool hypervisor_retrieval_req;
+	uint8_t outstanding_retrievals;
+	bool retrieve_resp;
+	bool reclaim;
+	bool relinquish;
+	bool perm_get;
+	bool perm_set;
+};
+
+struct ffa_retrieve_result {
+	uint64_t first_address;
+	uint32_t first_pg_count;
+	uint32_t total_pg_count;
+	uint32_t constituent_count;
+};
+
+struct ffa_mem_relinquish_desc {
+	uint64_t handle;
+	uint32_t flags;
+	uint32_t endpoint_count;
+
+	uint16_t endpoint_array[];
+};
+
+_Static_assert(offsetof(struct ffa_mem_relinquish_desc, endpoint_array) == 16,
+		"Invalid FFA_MEM_RELINQUISH descriptor layout");
+
+int ffa_memory_capabilities_get(struct ffa_memory_capabilities *caps);
+
+int ffa_mem_retrieve_req(uint64_t desc_size, uint16_t my_id, struct ffa_retrieve_result *result);
+
+int process_retrieve_resp_descriptor(void *rx_buffer, uint32_t fragment_length,
+		uint16_t my_id, struct ffa_retrieve_result *result);
+
+int start_retrieval(uint16_t sender_id, uint16_t my_id, struct ffa_regs *msg);
+
+int ffa_mem_relinquish(uint64_t handle, uint16_t borrower_id);
+
+/* Helper Functions - not ffa'asbi - TODO: relocate to different header */
+void print_hex32(uint32_t value);
+void print_hex16(uint16_t value);
+void print_hex64(uint64_t value);
+
+void *memset(void *dest, int value, size_t count);
 
 #endif
